@@ -1,5 +1,5 @@
 from asyncio import Event, Lock
-from typing import List
+from typing import List, Optional
 
 from PIL import Image
 from pydantic import BaseModel
@@ -11,25 +11,29 @@ class ExecutorInstance(BaseModel):
     ip: str
     port: int
     busy: bool = False
+    nonce: Optional[str] = None
 
     def free_executor(self):
         self.busy = False
 
-    async def sent(self, image: Image, config: Config):
-        return await fetch_data("http://"+self.ip+":"+str(self.port)+"/simple_execute/translate", image, config)
+    def _headers(self) -> dict:
+        return {"X-Nonce": self.nonce} if self.nonce else {}
 
-    async def sent_stream(self, image: Image, config: Config, sender: NotifyType):
-        await fetch_data_stream("http://"+self.ip+":"+str(self.port)+"/execute/translate", image, config, sender)
+    def _url(self, endpoint: str) -> str:
+        return "http://"+self.ip+":"+str(self.port)+endpoint
+
+    async def sent(self, image: Image.Image, config: Config):
+        return await fetch_data(self._url("/simple_execute/translate"), {"image": image, "config": config}, self._headers())
+
+    async def sent_stream(self, image: Image.Image, config: Config, sender: NotifyType):
+        await fetch_data_stream(self._url("/execute/translate"), {"image": image, "config": config}, sender, self._headers())
 
     async def sent_batch(self, images: List[Image.Image], config: Config, batch_size: int):
-        """发送批量翻译请求"""
-        return await fetch_data("http://"+self.ip+":"+str(self.port)+"/simple_execute/translate_batch", 
-                               {"images": images, "config": config, "batch_size": batch_size})
-
-    async def sent_batch_stream(self, images: List[Image.Image], config: Config, batch_size: int, sender: NotifyType):
-        """发送批量翻译流式请求"""
-        await fetch_data_stream("http://"+self.ip+":"+str(self.port)+"/execute/translate_batch",
-                               {"images": images, "config": config, "batch_size": batch_size}, config, sender)
+        attributes = {
+            "images_with_configs": [(image, config) for image in images],
+            "batch_size": batch_size,
+        }
+        return await fetch_data(self._url("/simple_execute/translate_batch"), attributes, self._headers())
 
 class Executors:
     def __init__(self):

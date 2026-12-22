@@ -67,7 +67,9 @@ class Model48pxOCR(OfflineOCR):
     async def _infer(self, image: np.ndarray, textlines: List[Quadrilateral], config: OcrConfig, verbose: bool = False, ignore_bubble: int = 0) -> List[TextBlock]:
         text_height = 48
         max_chunk_size = 16
-        threshold = 0.2 if config.prob is None else config.prob
+        # Confidence averages over every character, so one misread mark (a vertical "!!")
+        # can pull a correctly read line below 0.2. Garbage reads mostly score below 0.1.
+        threshold = 0.1 if config.prob is None else config.prob
 
         quadrilaterals = list(self._generate_text_direction(textlines))
         region_imgs = [q.get_transformed_region(image, d, text_height) for q, d in quadrilaterals]

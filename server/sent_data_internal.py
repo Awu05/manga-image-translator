@@ -1,32 +1,32 @@
-import json
 import pickle
-from typing import Mapping, Optional, Callable
+from typing import Any, Mapping, Optional, Callable
 
 import aiohttp
-from PIL.Image import Image
 from fastapi import HTTPException
 
-from manga_translator import Config
 from manga_translator.mode.share import restricted_loads
 
 NotifyType = Optional[Callable[[int, Optional[bytes]], None]]
 
-async def fetch_data_stream(url, image: Image, config: Config, sender: NotifyType, headers: Mapping[str, str] = {}):
-    attributes = {"image": image, "config": config}
-    data = pickle.dumps(attributes)
+# A batch can run for many minutes, so only connecting to the worker is time-limited (aiohttp's default is 5 minutes in total).
+WORKER_TIMEOUT = aiohttp.ClientTimeout(total=None, sock_connect=30)
 
-    async with aiohttp.ClientSession() as session:
+async def fetch_data_stream(url, attributes: Mapping[str, Any], sender: NotifyType, headers: Mapping[str, str] = {}):
+    """`attributes` become the keyword arguments of the MangaTranslator method the worker runs."""
+    data = pickle.dumps(dict(attributes))
+
+    async with aiohttp.ClientSession(timeout=WORKER_TIMEOUT) as session:
         async with session.post(url, data=data, headers=headers) as response:
             if response.status == 200:
                 await process_stream(response, sender)
             else:
                 raise HTTPException(response.status, detail=await response.text())
 
-async def fetch_data(url, image: Image, config: Config, headers: Mapping[str, str] = {}):
-    attributes = {"image": image, "config": config}
-    data = pickle.dumps(attributes)
+async def fetch_data(url, attributes: Mapping[str, Any], headers: Mapping[str, str] = {}):
+    """`attributes` become the keyword arguments of the MangaTranslator method the worker runs."""
+    data = pickle.dumps(dict(attributes))
 
-    async with aiohttp.ClientSession() as session:
+    async with aiohttp.ClientSession(timeout=WORKER_TIMEOUT) as session:
         async with session.post(url, data=data, headers=headers) as response:
             if response.status == 200:
                 try:

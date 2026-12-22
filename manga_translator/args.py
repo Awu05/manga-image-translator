@@ -9,6 +9,7 @@ from .translators import VALID_LANGUAGES, TRANSLATORS, TranslatorChain
 from .upscaling import UPSCALERS
 from .colorization import COLORIZERS
 from .save import OUTPUT_FORMATS
+from .config import Translator
 
 def url_decode(s):
     s = unquote(s)
@@ -128,6 +129,8 @@ g_batch.add_argument('--save-text-file', default='', type=str, help='Like --save
 parser_batch.add_argument('--prep-manual', action='store_true', help='Prepare for manual typesetting by outputting blank, inpainted images, plus copies of the original for reference')
 parser_batch.add_argument('--save-quality', default=100, type=int, help='Quality of saved JPEG image, range from 0 to 100 with 100 being best')
 parser_batch.add_argument('--config-file', default=None, type=str, help='path to the config file')
+parser_batch.add_argument('--translator', default=None, type=Translator, help='Translator to use, e.g. custom_openai. Overrides the config file.')
+parser_batch.add_argument('--target-lang', default=None, choices=list(VALID_LANGUAGES), help='Language to translate into, e.g. ENG. Overrides the config file; with a translator_chain, also pass --translator.')
 
 # WebSocket mode
 parser_ws = subparsers.add_parser('ws', help='Run in WebSocket mode')

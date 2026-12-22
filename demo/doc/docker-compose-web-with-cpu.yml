@@ -1,13 +1,17 @@
+# Separate from the GPU compose in this folder, so neither replaces the other's containers.
+name: manga-translator-cpu
+
 services:
   manga_image_translator:
-    image: zyddnys/manga-image-translator:main
+    image: manga-image-translator:local
+    # Built from this repository the first time; rebuild after code changes with `docker compose build`.
+    build: ../..
     container_name: manga_image_translator_cpu
     entrypoint: python
     command: server/main.py --verbose --start-instance --host=0.0.0.0 --port=5003
     volumes:
       - ./../../result:/app/result
-      - ./../../server/main.py:/app/server/main.py
-      - ./../../server/instance.py:/app/server/instance.py      
+      - ./../../server:/app/server
     ports:
       - 5003:5003
     ipc: host

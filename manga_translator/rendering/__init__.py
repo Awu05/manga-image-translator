@@ -1,6 +1,7 @@
 import os
 import cv2
 import numpy as np
+from types import SimpleNamespace
 from typing import List
 from tqdm import tqdm
 
@@ -42,10 +43,74 @@ def _clear_width(strip, pad):
     return np.maximum(0, width - pad)
 
 
+def _without_shading_strokes(sample, color, clear, size, start, end):
+    """Treat faint hairline strokes, such as blush hatching inside a balloon, as background.
+
+    Only marks close to the background tone qualify, and only between the source text
+    (columns start:end) and dark ink on the same side of the same row, such as a balloon
+    outline. Screentone beside borderless text has no outline in between, so it still blocks.
+    Dark ink always blocks, and so does a large faint area such as a gray gradient.
+    """
+    ink = np.abs(sample.astype(np.int16) - color).max(axis=2) > 96
+    faint = (clear == 0) & ~ink
+    faint[:, start:end] = False
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(faint.astype(np.uint8), connectivity=8)
+    length = np.maximum(stats[:, cv2.CC_STAT_WIDTH], stats[:, cv2.CC_STAT_HEIGHT])
+    shading = (length < 2 * size) & (stats[:, cv2.CC_STAT_AREA] <= 3 * length)
+    shading[0] = False  # label 0 is everything outside the faint marks
+    if not shading.any():
+        return clear
+
+    # Nearest ink column on each side of the text, per row; rows without one enclose nothing.
+    left_ink, right_ink = np.full(len(ink), start), np.full(len(ink), end)
+    before, after = ink[:, :start][:, ::-1], ink[:, end:]
+    if start:
+        rows = before.any(axis=1)
+        left_ink[rows] = start - 1 - before[rows].argmax(axis=1)
+    if after.shape[1]:
+        rows = after.any(axis=1)
+        right_ink[rows] = end + after[rows].argmax(axis=1)
+    columns = np.arange(sample.shape[1])
+    enclosed = ((columns > left_ink[:, None]) & (columns < start)) | ((columns >= end) & (columns < right_ink[:, None]))
+
+    clear = clear.copy()
+    clear[shading[labels] & enclosed] = 255
+    return clear
+
+
+def _rotation(center, angle):
+    """Affine matrix of rotate_polygons: turns the page so a region tilted by angle is upright."""
+    cx, cy = center
+    s, c = np.sin(np.deg2rad(angle)), np.cos(np.deg2rad(angle))
+    return np.float32([[c, s, cx - c * cx - s * cy], [-s, c, cy + s * cx - c * cy]])
+
+
+def _upright_available_rects(img, region, regions, size):
+    """Measure a tilted balloon in its own frame, then turn the rectangles back onto the page."""
+    upright = _rotation(region.center, region.angle)
+    # Off-page corners must block: mid gray differs from both light and dark balloons.
+    page = cv2.warpAffine(img, upright, img.shape[1::-1], flags=cv2.INTER_LINEAR,
+                          borderMode=cv2.BORDER_CONSTANT, borderValue=(128, 128, 128))
+
+    def upright_box(points):
+        points = cv2.transform(np.float32(points).reshape(-1, 1, 2), upright).reshape(-1, 2)
+        return np.int32([*points.min(axis=0), *points.max(axis=0)])
+
+    stand_in = SimpleNamespace(angle=0, xyxy=upright_box(region.min_rect),
+                               vertical=region.vertical, alignment=region.alignment)
+    neighbors = [stand_in if other is region else SimpleNamespace(xyxy=upright_box(other.min_rect))
+                 for other in regions]
+    rects = _available_rects(page, stand_in, neighbors, size)
+    if rects is None:
+        return region.min_rect
+    back = cv2.invertAffineTransform(upright)
+    return cv2.transform(np.float32(rects).reshape(-1, 1, 2), back).reshape(-1, 4, 2)
+
+
 def _available_rects(img, region, regions, size):
     """Return safe alternative widths and heights around one block of cleared text."""
     if region.angle:
-        return region.min_rect
+        return _upright_available_rects(img, region, regions, size)
     height, width = img.shape[:2]
     x0, y0, x1, y1 = map(int, region.xyxy)
     x0, y0 = max(0, x0), max(0, y0)
@@ -71,6 +136,7 @@ def _available_rects(img, region, regions, size):
     clear = cv2.inRange(sample, color - 32, color + 32)
     if np.count_nonzero(clear[:, start:end]) < 0.85 * (x1 - x0) * (y1 - y0):
         return original
+    clear = _without_shading_strokes(sample, color, clear, size, start, end)
 
     before = _clear_width(clear[:, :start][:, ::-1], pad)
     after = _clear_width(clear[:, end:], pad)

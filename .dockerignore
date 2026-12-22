@@ -9,3 +9,8 @@ models/*
 test/testdata/bboxes
 /venv
 .git
+
+# Local secrets and model data: keep out of the image
+.env
+**/.env
+demo/doc/ollama

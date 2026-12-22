@@ -78,14 +78,15 @@ class Translation(BaseModel):
 
 class TranslationResponse(BaseModel):
     translations: List[Translation]
-    debug_folder: str = None  # 添加debug_folder字段
+    debug_folder: str | None = None  # 添加debug_folder字段
 
     def to_bytes(self):
         items= [v.to_bytes() for v in self.translations]
         return struct.pack('i', len(items)) + b''.join(items)
 
 def to_translation(ctx: Context) -> TranslationResponse:
-    text_regions:list[TextBlock] = ctx.text_regions
+    # A page with no text stops before text_regions is set.
+    text_regions:list[TextBlock] = ctx.text_regions or []
     inpaint = ctx.img_inpainted
     translations:Dict[str, List[str]] = ctx.translations
     results = []

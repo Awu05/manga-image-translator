@@ -36,6 +36,20 @@ class RestrictedUnpickler(pickle.Unpickler):
 def restricted_loads(data: bytes):
     return RestrictedUnpickler(io.BytesIO(data)).load()
 
+# The fields of a translation Context the web server reads (server/main.py, server/to_json.py).
+# The other fields hold full-page intermediate images, several per page.
+SERVER_CONTEXT_FIELDS = ('result', 'text_regions', 'img_inpainted', 'translations', 'debug_folder', 'use_placeholder')
+
+
+def for_server(result):
+    """`result` without the Context fields the web server never reads, to keep the pickled response small."""
+    from manga_translator import Context
+    if isinstance(result, list):
+        return [for_server(item) for item in result]
+    if isinstance(result, Context):
+        return Context(**{key: result[key] for key in SERVER_CONTEXT_FIELDS if key in result})
+    return result
+
 class MethodCall(BaseModel):
     method_name: str
     attributes: bytes
@@ -58,6 +72,7 @@ class MangaShare:
 
         # each chunk has a structure like this status_code(int/1byte),len(int/4bytes),bytechunk
         # status codes are 0 for result, 1 for progress report, 2 for error
+        # Each /execute request gets its own queue, so progress from earlier calls never reaches its stream.
         self.progress_queue = asyncio.Queue()
         self.lock = Lock()
 
@@ -69,17 +84,17 @@ class MangaShare:
 
         self.manga.add_progress_hook(hook)
 
-    async def progress_stream(self):
+    async def progress_stream(self, queue: asyncio.Queue):
         """
         loops until the status is != 1 which is eiter an error or the result
         """
         while True:
-            progress = await self.progress_queue.get()
+            progress = await queue.get()
             yield progress
             if progress[0] != 1:
                 break
 
-    async def run_method(self, method, **attributes):
+    async def run_method(self, queue: asyncio.Queue, method, **attributes):
         try:
             if asyncio.iscoroutinefunction(method):
                 result = await method(**attributes)
@@ -96,14 +111,14 @@ class MangaShare:
                 minimal_result.use_placeholder = True
                 result_bytes = pickle.dumps(minimal_result)
             else:
-                result_bytes = pickle.dumps(result)
+                result_bytes = pickle.dumps(for_server(result))
 
             encoded_result = b'\x00' + len(result_bytes).to_bytes(4, 'big') + result_bytes
-            await self.progress_queue.put(encoded_result)
+            await queue.put(encoded_result)
         except Exception as e:
             err_bytes = str(e).encode("utf-8")
             encoded_result = b'\x02' + len(err_bytes).to_bytes(4, 'big') + err_bytes
-            await self.progress_queue.put(encoded_result)
+            await queue.put(encoded_result)
         finally:
             self.lock.release()
 
@@ -126,7 +141,7 @@ class MangaShare:
             raise HTTPException(status_code=404, detail="Method not found")
         return method
 
-    async def listen(self, translation_params: dict = None):
+    def app(self) -> FastAPI:
         app = FastAPI()
 
         @app.get("/is_locked")
@@ -138,37 +153,43 @@ class MangaShare:
         @app.post("/simple_execute/{method_name}")
         async def execute_method(request: Request, method_name: str = Path(...)):
             self.check_nonce(request)
-            self.check_lock()
             method = self.get_fn(method_name)
             attr = restricted_loads(await request.body())
+            self.check_lock()
             try:
+                # The placeholder result is only for the web UI's streaming requests.
+                self.manga._is_streaming_mode = False
                 if asyncio.iscoroutinefunction(method):
                     result = await method(**attr)
                 else:
                     result = method(**attr)
-                self.lock.release()
-                result_bytes = pickle.dumps(result)
-                return Response(content=result_bytes, media_type="application/octet-stream")
+                result_bytes = pickle.dumps(for_server(result))
             except Exception as e:
-                self.lock.release()
                 raise HTTPException(status_code=500, detail=str(e))
+            finally:
+                self.lock.release()
+            return Response(content=result_bytes, media_type="application/octet-stream")
 
         @app.post("/execute/{method_name}")
         async def execute_method(request: Request, method_name: str = Path(...)):
             self.check_nonce(request)
-            self.check_lock()
             method = self.get_fn(method_name)
             attr = restricted_loads(await request.body())
+            self.check_lock()
 
             # 根据端点类型决定是否使用占位符优化
             config = attr.get('config')
             self.manga._is_streaming_mode = getattr(config, '_web_frontend_optimized', False) if config else False
 
             # streaming response
-            streaming_response = StreamingResponse(self.progress_stream(), media_type="application/octet-stream")
-            asyncio.create_task(self.run_method(method, **attr))
+            self.progress_queue = asyncio.Queue()
+            streaming_response = StreamingResponse(self.progress_stream(self.progress_queue), media_type="application/octet-stream")
+            asyncio.create_task(self.run_method(self.progress_queue, method, **attr))
             return streaming_response
 
-        config = uvicorn.Config(app, host=self.host, port=self.port)
+        return app
+
+    async def listen(self, translation_params: dict = None):
+        config = uvicorn.Config(self.app(), host=self.host, port=self.port)
         server = uvicorn.Server(config)
         await server.serve()

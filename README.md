@@ -313,6 +313,22 @@ make run-web-server
 $ python -m manga_translator local -v -i <path>
 # The results can be found in `<path_to_image_folder>-translated`.
 ```
+
+Translating a folder writes the pages to a new folder next to it, with `-translated` added to its name. Pages keep their file names and subfolders. Pages that are already in that folder are skipped, so you can run the command again to finish an interrupted folder. Use `-o` to choose another folder and `--overwrite` to translate every page again.
+
+Choose the translator and target language with `--translator` and `--target-lang`. These override the configuration file. For example, with a local [Ollama](https://ollama.com) model set through the `CUSTOM_OPENAI_*` [environment variables](#environment-variables-summary):
+
+```bash
+$ python -m manga_translator local --use-gpu -i "Manga/Chapter 01" --translator custom_openai
+# Pages are written to "Manga/Chapter 01-translated".
+```
+
+With Docker, `demo/doc/docker-compose-web-with-gpu.yml` has a `translate` service for this. Mount the folder that contains your chapters at `/manga` and pass the chapter. The command is the same on Windows, macOS and Linux; only the host path differs:
+
+```bash
+$ docker compose -f demo/doc/docker-compose-web-with-gpu.yml run --rm -v "/path/to/Manga:/manga" translate -i "/manga/Chapter 01"
+# Pages are written to "/path/to/Manga/Chapter 01-translated".
+```
 ### Web Mode
 #### Old UI
 ```bash
@@ -422,6 +438,8 @@ local                         run in batch translation mode
 --prep-manual                 Prepare for manual typesetting by outputting blanked, inpainted images, and copies of the original image for reference
 --save-quality SAVE_QUALITY   Quality of saved JPEG images, from 0 to 100 where 100 is best (default: 100)
 --config-file CONFIG_FILE     Path to a configuration file (default: None)
+--translator TRANSLATOR       Translator to use, e.g. custom_openai. Overrides the configuration file.
+--target-lang TARGET_LANG     Language to translate into, e.g. ENG. Overrides the configuration file; with a translator_chain, also pass --translator.
 ```
 
 ##### WebSocket Mode Options
@@ -1218,6 +1236,7 @@ Requests use Chat Completions with `max_completion_tokens` and `reasoning_effort
 | `CUSTOM_OPENAI_API_BASE`               | Custom OpenAI API Base URL                                | `http://localhost:11434/v1`        | Use OLLAMA_HOST environment variable to change bind IP and port                                            |
 | `CUSTOM_OPENAI_MODEL`                  | Custom OpenAI compatible model name                                               | `''`                               | Example: `qwen2.5:7b`, ensure you pull and run it before usage                                             |
 | `CUSTOM_OPENAI_MODEL_CONF`             | Custom OpenAI compatible model configuration                                              | `''`                               | Example: `qwen2`                                                                                          |
+| `CUSTOM_OPENAI_REASONING_EFFORT`       | Reasoning effort sent with each request                                                  | `''`                               | `none` turns off thinking, which is much faster for translation. Empty uses the model's default           |
 
 **Instructions for use:**
 

@@ -51,3 +51,5 @@ MANIFEST
 # SSL Used for running server locally
 cert.pem
 key.pem
+# Ollama models downloaded by the GPU docker compose
+demo/doc/ollama/

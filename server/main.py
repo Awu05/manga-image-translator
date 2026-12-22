@@ -1,12 +1,18 @@
 import io
 import os
+import re
 import secrets
 import shutil
 import signal
 import subprocess
 import sys
+import tempfile
+import zipfile
 from argparse import Namespace
 import asyncio
+from urllib.parse import quote
+
+from pydantic import BaseModel
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
@@ -15,6 +21,7 @@ from fastapi import FastAPI, Request, HTTPException, Header, UploadFile, File, F
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse, HTMLResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.background import BackgroundTask
 from pathlib import Path
 
 from manga_translator import Config
@@ -47,6 +54,7 @@ async def register_instance(instance: ExecutorInstance, req: Request, req_nonce:
     if req_nonce != nonce:
         raise HTTPException(401, detail="Invalid nonce")
     instance.ip = req.client.host
+    instance.nonce = nonce
     executor_instances.register(instance)
 
 def transform_to_image(ctx):
@@ -197,9 +205,6 @@ async def batch_json(req: Request, data: BatchTranslateRequest):
 @app.post("/translate/batch/images", response_description="Zip file containing translated images", tags=["api", "batch"])
 async def batch_images(req: Request, data: BatchTranslateRequest):
     """Batch translate images and return zip archive containing translated images"""
-    import zipfile
-    import tempfile
-    
     results = await get_batch_ctx(req, data.config, data.images, data.batch_size)
     
     # Create temporary ZIP file
@@ -267,7 +272,7 @@ def start_translator_client_proc(host: str, port: int, nonce: str, params: Names
     base_path = os.path.dirname(os.path.abspath(__file__))
     parent = os.path.dirname(base_path)
     proc = subprocess.Popen(cmds, cwd=parent)
-    executor_instances.register(ExecutorInstance(ip=host, port=port))
+    executor_instances.register(ExecutorInstance(ip=host, port=port, nonce=nonce))
 
     def handle_exit_signals(signal, frame):
         proc.terminate()
@@ -290,37 +295,6 @@ def prepare(args):
     if os.path.exists(folder_name):
         shutil.rmtree(folder_name)
     os.makedirs(folder_name)
-
-@app.post("/simple_execute/translate_batch", tags=["internal-api"])
-async def simple_execute_batch(req: Request, data: BatchTranslateRequest):
-    """Internal batch translation execution endpoint"""
-    # Implementation for batch translation logic
-    # Currently returns empty results, actual implementation needs to call batch translator
-    from manga_translator import MangaTranslator
-    translator = MangaTranslator({'batch_size': data.batch_size})
-    
-    # Prepare image-config pairs
-    images_with_configs = [(img, data.config) for img in data.images]
-    
-    # Execute batch translation
-    results = await translator.translate_batch(images_with_configs, data.batch_size)
-    
-    return results
-
-@app.post("/execute/translate_batch", tags=["internal-api"])
-async def execute_batch_stream(req: Request, data: BatchTranslateRequest):
-    """Internal batch translation streaming execution endpoint"""
-    # Streaming batch translation implementation
-    from manga_translator import MangaTranslator
-    translator = MangaTranslator({'batch_size': data.batch_size})
-    
-    # Prepare image-config pairs
-    images_with_configs = [(img, data.config) for img in data.images]
-    
-    # Execute batch translation (streaming version requires more complex implementation)
-    results = await translator.translate_batch(images_with_configs, data.batch_size)
-    
-    return results
 
 @app.get("/results/list", tags=["api"])
 async def list_results():
@@ -365,22 +339,70 @@ async def clear_results():
 @app.delete("/results/{folder_name}", tags=["api"])
 async def delete_result(folder_name: str):
     """Delete a specific result directory"""
-    result_dir = RESULT_ROOT
-    folder_path = result_dir / folder_name
-    
-    if not folder_path.exists():
-        raise HTTPException(404, detail="Result directory not found")
-    
+    folder_path = _final_png(folder_name).parent
     try:
-        # Check if final.png exists in this directory
-        final_png_path = folder_path / "final.png"
-        if not final_png_path.exists():
-            raise HTTPException(404, detail="Result file not found")
-        
         shutil.rmtree(folder_path)
         return {"message": f"Deleted result directory: {folder_name}"}
     except Exception as e:
         raise HTTPException(500, detail=f"Error deleting result: {str(e)}")
+
+class ZipPage(BaseModel):
+    folder: str
+    """Result folder of one translated page, as listed by /results/list."""
+    path: str
+    """Where to put the page inside the zip, e.g. "extras/002.jpg". Saved as .png."""
+
+class ZipRequest(BaseModel):
+    name: str
+    """Name of the uploaded folder; the zip is called "<name>-translated.zip"."""
+    pages: list[ZipPage]
+
+def _final_png(folder: str) -> Path:
+    """The final.png of a result folder directly inside RESULT_ROOT, or HTTP 400/404."""
+    if not re.fullmatch(r'[\w.-]+', folder) or folder in ('.', '..'):
+        raise HTTPException(400, detail=f"Invalid result folder: {folder}")
+    final_png = RESULT_ROOT / folder / "final.png"
+    if not final_png.is_file():
+        raise HTTPException(404, detail=f"Result not found: {folder}")
+    return final_png
+
+def _zip_member(path: str) -> str:
+    """A relative path inside the zip with a .png extension, or HTTP 400."""
+    parts = [part for part in path.replace('\\', '/').split('/') if part not in ('', '.')]
+    if not parts or '..' in parts or ':' in parts[0]:
+        raise HTTPException(400, detail=f"Invalid page path: {path}")
+    return '/'.join(parts[:-1] + [os.path.splitext(parts[-1])[0] + '.png'])
+
+# A plain def runs in FastAPI's thread pool, so writing a large zip doesn't block other requests.
+@app.post("/results/zip", tags=["api"])
+def download_results_zip(data: ZipRequest):
+    """Download translated pages as one zip file, keeping their paths inside the uploaded folder."""
+    if not data.pages:
+        raise HTTPException(400, detail="No pages to download")
+    files = [(_final_png(page.folder), _zip_member(page.path)) for page in data.pages]
+
+    fd, archive = tempfile.mkstemp(suffix='.zip')
+    try:
+        used = set()
+        with os.fdopen(fd, 'wb') as out, zipfile.ZipFile(out, 'w', zipfile.ZIP_STORED) as zip_file:
+            for final_png, member in files:
+                stem, ext = os.path.splitext(member)
+                unique, n = member, 2
+                while unique in used:
+                    unique, n = f"{stem} ({n}){ext}", n + 1
+                used.add(unique)
+                zip_file.write(final_png, unique)
+    except BaseException:
+        os.unlink(archive)
+        raise
+
+    filename = f"{data.name.strip() or 'manga'}-translated.zip"
+    return FileResponse(
+        archive,
+        media_type="application/zip",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename)}"},
+        background=BackgroundTask(os.unlink, archive),
+    )
 
 #todo: restart if crash
 #todo: cache results

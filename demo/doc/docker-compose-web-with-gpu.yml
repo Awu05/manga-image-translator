@@ -1,13 +1,64 @@
+# Model Ollama downloads and the translator uses. Change it here, then run docker compose up -d.
+x-ollama-model: &ollama-model hf.co/pfnet/plamo-3-translate-8b-GGUF:Q4_K_M
+
 services:
+  ollama:
+    image: ollama/ollama:latest
+    container_name: ollama-server
+    restart: unless-stopped
+    # Only this computer can reach Ollama's API; the translator uses the compose network.
+    # Remove these two lines if another Ollama already uses port 11434.
+    ports:
+      - "127.0.0.1:11434:11434"
+    volumes:
+      # Downloaded models (several GB); git ignores this folder.
+      - ./ollama:/root/.ollama
+    environment:
+      OLLAMA_MODEL: *ollama-model
+      OLLAMA_KEEP_ALIVE: "-1"
+      OLLAMA_FLASH_ATTENTION: "1"
+      # q8_0 halves KV cache VRAM; needs flash attention.
+      OLLAMA_KV_CACHE_TYPE: q8_0
+      # Matches the context in the PLaMo 3 Translate model card.
+      OLLAMA_CONTEXT_LENGTH: "16384"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    # Start the server, then pull the model on first run (no-op once it's cached).
+    # A failed pull stops the container, so the restart policy tries again.
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        ollama serve &
+        until ollama list >/dev/null 2>&1; do sleep 1; done
+        ollama pull "$$OLLAMA_MODEL" || exit 1
+        wait
+    # Healthy once the model is downloaded; the translator waits for that.
+    healthcheck:
+      test: ["CMD-SHELL", 'ollama show "$$OLLAMA_MODEL" >/dev/null 2>&1']
+      interval: 10s
+      timeout: 10s
+      retries: 3
+      # Room for the first download; failed checks before then don't count.
+      start_period: 2h
+
   manga_image_translator:
-    image: zyddnys/manga-image-translator:main
+    image: manga-image-translator:local
+    # Built from this repository the first time; rebuild after code changes with `docker compose build`.
+    build: ../..
     container_name: manga_image_translator_gpu
+    depends_on:
+      ollama:
+        condition: service_healthy
     entrypoint: python
     command: server/main.py --verbose --start-instance --host=0.0.0.0 --port=5003 --use-gpu
     volumes:
       - ./../../result:/app/result
-      - ./../../server/main.py:/app/server/main.py
-      - ./../../server/instance.py:/app/server/instance.py      
+      - ./../../server:/app/server
     ports:
       - 5003:5003
     ipc: host
@@ -15,50 +66,80 @@ services:
       resources:
         reservations:
           devices:
-            - capabilities: [gpu] 
-    environment:  
-      # baidu  
-      BAIDU_APP_ID: ''  
-      BAIDU_SECRET_KEY: ''  
-      
-      # youdao  
-      YOUDAO_APP_KEY: ''  
-      YOUDAO_SECRET_KEY: ''  
-      
-      # deepl  
-      DEEPL_AUTH_KEY: ''  
-      
+            - capabilities: [gpu]
+    environment: &translator-env # baidu
+      BAIDU_APP_ID: ""
+      BAIDU_SECRET_KEY: ""
+
+      # youdao
+      YOUDAO_APP_KEY: ""
+      YOUDAO_SECRET_KEY: ""
+
+      # deepl
+      DEEPL_AUTH_KEY: ""
+
       # OpenAI / ChatGPT (gpt-6-luna only)
-      OPENAI_API_KEY: ''
-      OPENAI_API_BASE: ''
-      OPENAI_HTTP_PROXY: ''
-      
+      OPENAI_API_KEY: ""
+      OPENAI_API_BASE: ""
+      OPENAI_HTTP_PROXY: ""
+
       # glossary
-      OPENAI_GLOSSARY_PATH: './dict/mit_glossary.txt'
-      
-      # Groq  
-      GROQ_API_KEY: ''  
-      GROQ_MODEL: 'openai/gpt-oss-20b'
-      
-      # sakura  
-      SAKURA_API_BASE: 'http://127.0.0.1:8080/v1'  
-      SAKURA_VERSION: '0.9'  
-      SAKURA_DICT_PATH: './sakura_dict.txt'  
-      
-      # Caiyun  
-      CAIYUN_TOKEN: ''  
-      
-      # Gemini  
-      GEMINI_API_KEY: ''  
-      GEMINI_MODEL: 'gemini-1.5-flash-002'  
-      
-      # DeepSeek  
-      DEEPSEEK_API_KEY: ''  
-      DEEPSEEK_API_BASE: 'https://api.deepseek.com'  
-      DEEPSEEK_MODEL: 'deepseek-chat'  
-      
-      # Custom OpenAI compatible API  
-      CUSTOM_OPENAI_API_KEY: 'ollama'  
-      CUSTOM_OPENAI_API_BASE: 'http://localhost:11434/v1'  
-      CUSTOM_OPENAI_MODEL: ''  
-      CUSTOM_OPENAI_MODEL_CONF: ''        
+      OPENAI_GLOSSARY_PATH: "./dict/mit_glossary.txt"
+
+      # Groq
+      GROQ_API_KEY: ""
+      GROQ_MODEL: "openai/gpt-oss-20b"
+
+      # sakura
+      SAKURA_API_BASE: "http://127.0.0.1:8080/v1"
+      SAKURA_VERSION: "0.9"
+      SAKURA_DICT_PATH: "./sakura_dict.txt"
+
+      # Caiyun
+      CAIYUN_TOKEN: ""
+
+      # Gemini
+      GEMINI_API_KEY: ""
+      GEMINI_MODEL: "gemini-1.5-flash-002"
+
+      # DeepSeek
+      DEEPSEEK_API_KEY: ""
+      DEEPSEEK_API_BASE: "https://api.deepseek.com"
+      DEEPSEEK_MODEL: "deepseek-chat"
+
+      # Custom OpenAI compatible API
+      CUSTOM_OPENAI_API_KEY: "ollama"
+      CUSTOM_OPENAI_API_BASE: "http://ollama-server:11434/v1"
+      CUSTOM_OPENAI_MODEL: *ollama-model
+      # "none" turns off thinking; set to "" to use the model's default
+      CUSTOM_OPENAI_REASONING_EFFORT: "${CUSTOM_OPENAI_REASONING_EFFORT-none}"
+      CUSTOM_OPENAI_MODEL_CONF: ""
+
+  # Translates a folder of pages from the command line instead of the web UI.
+  # Mount the folder that contains your chapter folders at /manga, then pass the chapter:
+  #   docker compose -f docker-compose-web-with-gpu.yml run --rm -v "D:/Manga:/manga" translate -i "/manga/Chapter 01"
+  # Pages are written to "Chapter 01-translated" next to the input folder.
+  translate:
+    image: manga-image-translator:local
+    build: ../..
+    profiles: ["tools"]
+    entrypoint:
+      [
+        "python",
+        "-m",
+        "manga_translator",
+        "local",
+        "--use-gpu",
+        "--translator",
+        "custom_openai",
+      ]
+    depends_on:
+      ollama:
+        condition: service_healthy
+    ipc: host
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - capabilities: [gpu]
+    environment: *translator-env
