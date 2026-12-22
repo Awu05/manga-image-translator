@@ -1633,17 +1633,17 @@ class MangaTranslator:
         logger.debug('Starting post-processing phase...')
         for i, (ctx, config) in enumerate(translated_contexts):
             try:
-                if ctx.text_regions:
-                    # 恢复预处理阶段保存的图片上下文，确保使用相同的文件夹
-                    # 通过图片计算MD5来恢复上下文
-                    from .utils.generic import get_image_md5
-                    image = ctx.input  # 从context中获取原始图片
-                    image_md5 = get_image_md5(image)
-                    if not self._restore_image_context(image_md5):
-                        # 如果恢复失败，作为fallback重新设置（理论上不应该发生）
-                        logger.warning(f"Failed to restore image context for MD5 {image_md5}, creating new context")
-                        self._set_image_context(config, image)
-                    ctx = await self._complete_translation_pipeline(ctx, config)
+                # Also runs for pages without text: the pipeline returns their original image as the result.
+                # 恢复预处理阶段保存的图片上下文，确保使用相同的文件夹
+                # 通过图片计算MD5来恢复上下文
+                from .utils.generic import get_image_md5
+                image = ctx.input  # 从context中获取原始图片
+                image_md5 = get_image_md5(image)
+                if not self._restore_image_context(image_md5):
+                    # 如果恢复失败，作为fallback重新设置（理论上不应该发生）
+                    logger.warning(f"Failed to restore image context for MD5 {image_md5}, creating new context")
+                    self._set_image_context(config, image)
+                ctx = await self._complete_translation_pipeline(ctx, config)
                 results.append(ctx)
                 logger.debug(f'Image {i+1} post-processing completed')
             except Exception as e:
@@ -1677,7 +1677,8 @@ class MangaTranslator:
         ctx = Context()
         ctx.input = image
         ctx.result = None
-        
+        ctx.debug_folder = self._get_image_subfolder()
+
         # 保存原始输入图片用于调试
         if self.verbose:
             try:
@@ -2582,10 +2583,6 @@ class MangaTranslator:
 
         await self._report_progress('finished', True)
         ctx.result = dump_image(ctx.input, ctx.img_rendered, ctx.img_alpha)
-        
-        # 保存debug文件夹信息到Context中（用于Web模式的缓存访问）
-        if self.verbose:
-            ctx.debug_folder = self._get_image_subfolder()
 
         return await self._revert_upscale(config, ctx)
     

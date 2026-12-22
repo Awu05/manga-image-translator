@@ -11,7 +11,7 @@ import asyncio
 import time
 from typing import List
 from .common import CommonTranslator, VALID_LANGUAGES
-from .keys import CUSTOM_OPENAI_API_KEY, CUSTOM_OPENAI_API_BASE, CUSTOM_OPENAI_MODEL, CUSTOM_OPENAI_MODEL_CONF
+from .keys import CUSTOM_OPENAI_API_KEY, CUSTOM_OPENAI_API_BASE, CUSTOM_OPENAI_MODEL, CUSTOM_OPENAI_MODEL_CONF, CUSTOM_OPENAI_REASONING_EFFORT
 
 
 class CustomOpenAiTranslator(ConfigGPT, CommonTranslator):
@@ -225,12 +225,17 @@ class CustomOpenAiTranslator(ConfigGPT, CommonTranslator):
 
         messages.append({'role': 'user', 'content': prompt})
 
+        optional_args = {}
+        if CUSTOM_OPENAI_REASONING_EFFORT:
+            optional_args['reasoning_effort'] = CUSTOM_OPENAI_REASONING_EFFORT
+
         response = await self.client.chat.completions.create(
             model=self.model or CUSTOM_OPENAI_MODEL,
             messages=messages,
             max_tokens=self._MAX_TOKENS // 2,
             temperature=self.temperature,
             top_p=self.top_p,
+            **optional_args,
         )
 
         self.logger.debug('\n-- GPT Response (raw) --')

@@ -529,6 +529,10 @@
               Translation Queue ({{ queuedImages.length }})
             </h3>
             <div class="flex space-x-2">
+              <button v-if="failedCount" @click="retryFailed"
+                      class="retry-failed px-3 py-1 text-sm bg-blue-600 text-white rounded-md hover:bg-blue-700 transition-colors">
+                Retry failed ({{ failedCount }})
+              </button>
               <button @click="skipCurrentTranslation"
                       class="px-3 py-1 text-sm bg-red-600 text-white rounded-md hover:bg-red-700 transition-colors">
                 Skip Current
@@ -540,6 +544,15 @@
             </div>
           </div>
           
+          <div v-if="queuePaused"
+               class="queue-paused flex items-center justify-between gap-3 mb-3 p-3 rounded-md bg-yellow-100 text-yellow-900 text-sm">
+            <span>Paused after two pages failed in a row. Check that the server and translator are running.</span>
+            <button @click="resumeQueue"
+                    class="shrink-0 px-3 py-1 bg-yellow-600 text-white rounded-md hover:bg-yellow-700 transition-colors">
+              Resume
+            </button>
+          </div>
+
           <!-- Queue is empty message -->
           <div v-if="queuedImages.length === 0" class="text-center py-8 text-gray-500">
             <i class="iconify w-8 h-8 mx-auto mb-2 text-gray-300" data-icon="carbon:list"></i>
@@ -651,6 +664,12 @@
                       class="px-3 py-1 text-sm bg-blue-600 text-white rounded-md hover:bg-blue-700 transition-colors">
                 {{ showGallery ? 'Hide' : 'Show' }} Gallery
               </button>
+              <button v-if="canSaveToFolder && galleryGroups.filter(group => group.name).length > 1"
+                      @click="saveAllGroupsToFolder" :disabled="savingGroup !== null"
+                      title="Pick one folder; each uploaded folder is saved in it as &quot;<name>-translated&quot;."
+                      class="save-all px-3 py-1 text-sm bg-green-600 text-white rounded-md hover:bg-green-700 disabled:opacity-50 transition-colors">
+                Save all to folder
+              </button>
               <button @click="syncGalleryWithResults"
                       class="px-3 py-1 text-sm bg-green-600 text-white rounded-md hover:bg-green-700 transition-colors">
                 Sync with Results
@@ -666,10 +685,37 @@
             </div>
           </div>
           
-          <!-- Gallery Grid -->
-          <div v-if="showGallery && finishedImages.length > 0" 
-               class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4">
-            <div v-for="image in finishedImages" :key="image.id"
+          <!-- Gallery, one section per uploaded folder -->
+          <div v-if="showGallery && finishedImages.length > 0" class="space-y-6">
+           <div v-for="group in galleryGroups" :key="group.key" class="gallery-group">
+            <div class="flex items-center justify-between gap-3 mb-2">
+              <button @click="toggleGroup(group)" :title="group.name || 'Individual pages'"
+                      :class="darkMode ? 'text-gray-200' : 'text-gray-700'"
+                      class="flex items-center gap-1 min-w-0 text-sm font-medium text-left">
+                <i class="iconify w-4 h-4 shrink-0" :data-icon="isGroupCollapsed(group) ? 'carbon:chevron-right' : 'carbon:chevron-down'"></i>
+                <i class="iconify w-4 h-4 shrink-0" :data-icon="group.name ? 'carbon:folder' : 'carbon:image'"></i>
+                <span class="group-name truncate">{{ group.name || 'Individual pages' }}</span>
+                <span class="shrink-0 text-gray-400 font-normal">({{ group.images.length }})</span>
+              </button>
+              <div v-if="group.name" class="flex shrink-0 items-center gap-2 whitespace-nowrap">
+                <button @click="downloadGroupZip(group)" :disabled="zippingGroup === group.key"
+                        class="download-zip px-3 py-1 text-sm bg-blue-600 text-white rounded-md hover:bg-blue-700 disabled:opacity-50 transition-colors">
+                  {{ zippingGroup === group.key ? 'Zipping...' : 'Download ZIP' }}
+                </button>
+                <button v-if="canSaveToFolder" @click="saveGroupToFolder(group)" :disabled="savingGroup === group.key"
+                        :title="`Pick the folder that contains &quot;${group.name}&quot;. The pages are saved in &quot;${group.name}-translated&quot; inside it.`"
+                        class="save-folder px-3 py-1 text-sm bg-green-600 text-white rounded-md hover:bg-green-700 disabled:opacity-50 transition-colors">
+                  {{ savingGroup === group.key ? `Saving ${savedCount}/${group.images.length}...` : 'Save to folder' }}
+                </button>
+                <button @click="deleteGroup(group)"
+                        class="delete-folder px-3 py-1 text-sm text-red-600 hover:text-red-700 hover:bg-red-50 rounded-md transition-colors">
+                  Delete folder
+                </button>
+              </div>
+            </div>
+            <div v-if="!isGroupCollapsed(group)"
+                 class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4">
+            <div v-for="image in group.images" :key="image.id"
                  :class="darkMode ? 'bg-gray-700 border-gray-600 hover:border-blue-500' : 'bg-white border-gray-200 hover:border-blue-400'"
                  class="group cursor-pointer rounded-lg border hover:shadow-md transition-all duration-200"
                  @click="openImageModal(image)">
@@ -683,8 +729,8 @@
                 </div>
               </div>
               <div class="p-2">
-                <div class="text-xs text-gray-600 truncate" :title="image.originalName">
-                  {{ image.originalName }}
+                <div class="text-xs text-gray-600 truncate" :title="image.group ? image.group.path : image.originalName">
+                  {{ image.group ? image.group.path : image.originalName }}
                 </div>
                 <div class="text-xs text-gray-400">
                   {{ new Date(image.finishedAt).toLocaleDateString() }}
@@ -697,6 +743,8 @@
                 </button>
               </div>
             </div>
+            </div>
+           </div>
           </div>
           
           <!-- Empty gallery message -->
@@ -840,6 +888,12 @@
         // New features: Queue and Gallery
         queuedImages: [],
         finishedImages: [],
+        collapsedGroups: [],
+        zippingGroup: null,
+        // Writing into a local folder needs the File System Access API (Chrome, Edge).
+        canSaveToFolder: typeof window.showDirectoryPicker === 'function',
+        savingGroup: null,
+        savedCount: 0,
         showGallery: false,
         selectedFiles: [], // Store multiple selected files before adding to queue
         
@@ -1048,32 +1102,30 @@
           // Clear any finished items from queue first
           this.clearFinishedItems();
           
+          const groupIds = {};
           files.forEach((file, index) => {
             const queuedImage = {
               id: Date.now() + Math.random() + index,
               file: file,
               addedAt: new Date(),
-              status: 'queued'
+              status: 'queued',
+              group: this.uploadGroup(file, groupIds),
             };
             this.queuedImages.push(queuedImage);
           });
           
           console.log(`Queue now has ${this.queuedImages.length} items`);
-          
-          // If nothing is currently processing, start the first one
-          const processingSteps = ['upload', 'pending', 'detection', 'ocr', 'mask-generation', 'inpainting', 'upscaling', 'translating', 'rendering'];
-          const isCurrentlyTranslating = this.queuedImages.some(item =>
-            processingSteps.includes(item.status)
-          );
-          
-          if (!isCurrentlyTranslating && this.queuedImages.length > 0) {
-            // Start processing the first queued item
-            const firstQueuedIndex = this.queuedImages.findIndex(item => item.status === 'queued');
-            if (firstQueuedIndex !== -1) {
-              this.queuedImages[firstQueuedIndex].status = 'processing';
-              this.processTranslation(this.queuedImages[firstQueuedIndex]);
-            }
-          }
+          this.resumeQueue();
+        },
+
+        // A page is in flight from the moment it leaves 'queued' until it is 'finished' or 'error'.
+        // Server progress statuses vary, so list the idle ones instead of the busy ones.
+        isInFlight(item) {
+          return !['queued', 'finished', 'error'].includes(item.status);
+        },
+
+        isTranslating() {
+          return this.queuedImages.some(item => this.isInFlight(item));
         },
 
         // Batch upload functions
@@ -1095,6 +1147,15 @@
           };
           
           input.click();
+        },
+
+        // Pages picked with "Folder" carry their path inside that folder; one group per upload.
+        uploadGroup(file, groupIds) {
+          const parts = (file.webkitRelativePath || '').split('/');
+          if (parts.length < 2) return null;
+          const name = parts[0];
+          groupIds[name] = groupIds[name] || `${name}-${Date.now()}`;
+          return { id: groupIds[name], name, path: parts.slice(1).join('/') };
         },
 
         selectFolder() {
@@ -1122,17 +1183,15 @@
           const itemIndex = this.queuedImages.findIndex(img => img.id === id);
           if (itemIndex !== -1) {
             const item = this.queuedImages[itemIndex];
-            
-            // If it's currently processing, abort the translation
-            if (item.status === 'processing') {
+            const inFlight = this.isInFlight(item);
+
+            if (inFlight) {
               this.uploadController?.abort();
             }
-            
-            // Remove the item from queue
+
             this.queuedImages.splice(itemIndex, 1);
-            
-            // If we removed a processing item, start the next one
-            if (item.status === 'processing') {
+
+            if (inFlight) {
               setTimeout(() => {
                 this.processNextInQueue();
               }, 500);
@@ -1157,6 +1216,7 @@
             id: Date.now() + Math.random(),
             originalName: imageData.name || 'Unknown',
             result: imageData.result,
+            group: imageData.group || null,
             finishedAt: new Date(),
             settings: {
               detectionResolution: this.detectionResolution,
@@ -1172,14 +1232,198 @@
             }
           };
           this.finishedImages.unshift(finishedImage);
-          
-          // Save to localStorage (keep only last 20)
+          this.saveFinishedImages();
+        },
+
+        saveFinishedImages() {
           try {
-            const limited = this.finishedImages.slice(0, 20);
-            localStorage.setItem('manga-translator-finished-images', JSON.stringify(limited));
+            // Pages without a folder group are listed again from the server on load,
+            // so the limit drops them before any page that belongs to a folder.
+            const limit = 5000;
+            const kept = new Set([
+              ...this.finishedImages.filter(image => image.group),
+              ...this.finishedImages.filter(image => !image.group),
+            ].slice(0, limit));
+            const saved = this.finishedImages.filter(image => kept.has(image));
+            localStorage.setItem('manga-translator-finished-images', JSON.stringify(saved));
           } catch (error) {
             console.warn('Failed to save finished images:', error);
           }
+        },
+
+        resultFolder(image) {
+          const parts = image.result.split('/');
+          return parts[parts.length - 2];
+        },
+
+        // Folder uploads become one group each, pages in file order; other pages share one group.
+        get galleryGroups() {
+          const groups = [];
+          const byId = {};
+          for (const image of this.finishedImages) {
+            const key = image.group ? image.group.id : '';
+            if (!byId[key]) {
+              byId[key] = { key, name: image.group ? image.group.name : null, images: [] };
+              groups.push(byId[key]);
+            }
+            byId[key].images.push(image);
+          }
+          const collator = new Intl.Collator(undefined, { numeric: true });
+          for (const group of groups) {
+            if (group.name) group.images.sort((a, b) => collator.compare(a.group.path, b.group.path));
+          }
+          return groups;
+        },
+
+        get galleryImages() {
+          return this.galleryGroups.flatMap(group => group.images);
+        },
+
+        isGroupCollapsed(group) {
+          return this.collapsedGroups.includes(group.key);
+        },
+
+        toggleGroup(group) {
+          this.collapsedGroups = this.isGroupCollapsed(group)
+            ? this.collapsedGroups.filter(key => key !== group.key)
+            : [...this.collapsedGroups, group.key];
+        },
+
+        async deleteGroup(group) {
+          if (!confirm(`Delete the ${group.images.length} translated pages of "${group.name}"? This permanently deletes their result files.`)) return;
+          const failed = [];
+          for (const image of group.images) {
+            const response = await fetch(`${BASE_URI}results/${this.resultFolder(image)}`, { method: 'DELETE' })
+              .catch(() => null);
+            // 404: the result was already gone, so the entry can go too.
+            if (!response || (!response.ok && response.status !== 404)) failed.push(image.id);
+          }
+          const removed = new Set(group.images.map(image => image.id).filter(id => !failed.includes(id)));
+          this.finishedImages = this.finishedImages.filter(image => !removed.has(image.id));
+          this.saveFinishedImages();
+          if (failed.length) alert(`${failed.length} pages of "${group.name}" could not be deleted. Please try again.`);
+        },
+
+        async downloadGroupZip(group) {
+          this.zippingGroup = group.key;
+          try {
+            const response = await fetch(`${BASE_URI}results/zip`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                name: group.name,
+                pages: group.images.map(image => ({ folder: this.resultFolder(image), path: image.group.path })),
+              }),
+            });
+            if (!response.ok) {
+              const error = await response.json().catch(() => ({}));
+              throw new Error(error.detail || `HTTP ${response.status}`);
+            }
+            const url = URL.createObjectURL(await response.blob());
+            const link = document.createElement('a');
+            link.href = url;
+            link.download = `${group.name}-translated.zip`;
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+          } catch (error) {
+            console.error('Error downloading zip:', error);
+            alert(`Could not download "${group.name}": ${error.message}`);
+          } finally {
+            this.zippingGroup = null;
+          }
+        },
+
+        // Writes "<folder>-translated" into a folder the user picks, keeping subfolders,
+        // like the command line's output next to the input folder.
+        async saveGroupToFolder(group) {
+          const parent = await this.pickOutputFolder([group]);
+          if (parent) await this.writeGroup(parent, group);
+        },
+
+        async saveAllGroupsToFolder() {
+          // Groups are newest first; an older translation of the same folder would overwrite the newer one.
+          const groups = [];
+          const names = new Set();
+          for (const group of this.galleryGroups) {
+            if (group.name && !names.has(group.name)) {
+              names.add(group.name);
+              groups.push(group);
+            }
+          }
+          const parent = await this.pickOutputFolder(groups);
+          if (!parent) return;
+          for (const group of groups) {
+            if (!await this.writeGroup(parent, group)) break;
+          }
+        },
+
+        async pickOutputFolder(groups) {
+          let parent;
+          try {
+            parent = await window.showDirectoryPicker({ id: 'translated-output', mode: 'readwrite' });
+          } catch (error) {
+            if (error.name !== 'AbortError') alert(`Could not open the folder: ${error.message}`);
+            return null;
+          }
+          const picked = groups.find(group => group.name === parent.name);
+          if (picked &&
+              !confirm(`You picked "${picked.name}" itself, so its pages will go in "${picked.name}/${picked.name}-translated". ` +
+                       `Pick the folder that contains "${picked.name}" to save them next to it instead. Continue anyway?`)) {
+            return null;
+          }
+          return parent;
+        },
+
+        // Returns false if the output folder could not be created.
+        async writeGroup(parent, group) {
+          const name = `${group.name}-translated`;
+          this.savingGroup = group.key;
+          this.savedCount = 0;
+          const failed = [];
+          try {
+            const output = await parent.getDirectoryHandle(name, { create: true });
+            const used = new Set();
+            for (const image of group.images) {
+              try {
+                const parts = this.translatedPagePath(image.group.path, used).split('/');
+                let folder = output;
+                for (const part of parts.slice(0, -1)) {
+                  folder = await folder.getDirectoryHandle(part, { create: true });
+                }
+                const response = await fetch(image.result);
+                if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                const file = await folder.getFileHandle(parts[parts.length - 1], { create: true });
+                const writable = await file.createWritable();
+                await writable.write(await response.blob());
+                await writable.close();
+                this.savedCount++;
+              } catch (error) {
+                console.error(`Could not save ${image.group.path}:`, error);
+                failed.push(image.group.path);
+              }
+            }
+          } catch (error) {
+            alert(`Could not create "${name}": ${error.message}`);
+            return false;
+          } finally {
+            this.savingGroup = null;
+          }
+          if (failed.length) {
+            alert(`Saved ${this.savedCount} of ${group.images.length} pages to "${name}". ` +
+                  `These could not be saved (their results may have been deleted):\n${failed.join('\n')}`);
+          }
+          return true;
+        },
+
+        // Same naming as the ZIP: a .png extension, and "(2)" when two pages would collide.
+        translatedPagePath(path, used) {
+          const page = path.replace(/\.[^./]+$/, '') + '.png';
+          let unique = page;
+          for (let n = 2; used.has(unique); n++) unique = page.replace(/\.png$/, ` (${n}).png`);
+          used.add(unique);
+          return unique;
         },
 
         clearGallery() {
@@ -1223,42 +1467,14 @@
           // Clear any finished items from queue
           this.clearFinishedItems();
           
-          const currentFile = this.file;
-          
-          // Check if something is actually currently translating (has a real processing step status)
-          const processingSteps = ['upload', 'pending', 'detection', 'ocr', 'mask-generation', 'inpainting', 'upscaling', 'translating', 'rendering'];
-          const isCurrentlyTranslating = this.queuedImages.some(item => 
-            processingSteps.includes(item.status)
-          );
-          console.log('Currently translating:', isCurrentlyTranslating);
-          console.log('Current queue statuses:', this.queuedImages.map(item => ({ id: item.id, status: item.status })));
-          
-          if (isCurrentlyTranslating) {
-            // Add to back of queue with 'queued' status
-            const queuedImage = {
-              id: Date.now() + Math.random(),
-              file: currentFile,
-              addedAt: new Date(),
-              status: 'queued'  // Explicitly set as queued
-            };
-            this.queuedImages.push(queuedImage);
-            this.file = null; // Clear current file
-            console.log('Added image to queue with status:', queuedImage.status);
-          } else {
-            // Start translating immediately with 'processing' status
-            const queuedImage = {
-              id: Date.now() + Math.random(),
-              file: currentFile,
-              addedAt: new Date(),
-              status: 'processing'  // This one will be processing
-            };
-            this.queuedImages.push(queuedImage);
-            this.file = null; // Clear current file
-            
-            console.log('Starting translation with status:', queuedImage.status);
-            // Start the translation process
-            this.processTranslation(queuedImage);
-          }
+          this.queuedImages.push({
+            id: Date.now() + Math.random(),
+            file: this.file,
+            addedAt: new Date(),
+            status: 'queued'
+          });
+          this.file = null;
+          this.resumeQueue();
         },
 
 
@@ -1354,20 +1570,15 @@
                     // final.png已就绪，立即显示
                     const readyFolder = newStatus.substring(12); // 移除"final_ready:"前缀
                     console.log("final.png已就绪，文件夹:", readyFolder);
-                    
-                    // Ensure currentFolder is set
-                    if (!this.currentFolder) {
-                      this.currentFolder = readyFolder;
-                      console.log("Set currentFolder from final_ready:", this.currentFolder);
-                    }
-                    
-                    this.showFinalResult();
+                    this.showFinalResult(queuedImage.id, readyFolder);
                   } else if (processingItemIndex !== -1) {
                     // Update the processing item status and progress using Vue reactivity
                     console.log('Updating status for queued image:', queuedImage.id, 'to:', newStatus);
                     this.queuedImages[processingItemIndex] = {
                       ...this.queuedImages[processingItemIndex],
-                      status: newStatus,
+                      // The server reports "finished" before final.png is written; the page is
+                      // finished only once final_ready or the result arrives.
+                      status: newStatus === 'finished' ? 'rendering' : newStatus,
                       progress: newStatus
                     };
                   }
@@ -1477,7 +1688,7 @@
             } catch (error) {
               if (error.name === 'AbortError') {
                 console.log('Fetch aborted');
-                return;
+                return 'aborted';
               }
               console.error(error);
               const processingItemIndex = this.queuedImages.findIndex(item => item.id === queuedImage.id);
@@ -1491,7 +1702,48 @@
             }
           };
 
-          uploadWithProgress(formData);
+          // Skip and remove abort the request and start the next page themselves.
+          if (await uploadWithProgress(formData) === 'aborted') return;
+
+          const index = this.queuedImages.findIndex(item => item.id === queuedImage.id);
+          if (index !== -1 && !['finished', 'error'].includes(this.queuedImages[index].status)) {
+            this.queuedImages[index] = {
+              ...this.queuedImages[index],
+              status: 'error',
+              error: 'The server ended the translation without a result'
+            };
+          }
+          if (index !== -1) {
+            const failed = this.queuedImages[index].status === 'error';
+            this.consecutiveFailures = failed ? this.consecutiveFailures + 1 : 0;
+          }
+          // Two failures in a row usually mean the server or translator is down, so stop
+          // instead of failing every remaining page.
+          if (this.consecutiveFailures >= 2) {
+            this.queuePaused = true;
+            return;
+          }
+          this.processNextInQueue();
+        },
+
+        queuePaused: false,
+        consecutiveFailures: 0,
+
+        get failedCount() {
+          return this.queuedImages.filter(item => item.status === 'error').length;
+        },
+
+        resumeQueue() {
+          this.queuePaused = false;
+          this.consecutiveFailures = 0;
+          this.processNextInQueue();
+        },
+
+        // Failed pages go back in the queue with their folder group, so they finish in the same group.
+        retryFailed() {
+          this.queuedImages = this.queuedImages.map(item =>
+            item.status === 'error' ? { ...item, status: 'queued', error: null } : item);
+          this.resumeQueue();
         },
 
         progress: null,
@@ -1568,66 +1820,32 @@
 
 
         // 显示final.png结果
-        showFinalResult() {
-          console.log("final.png已就绪，立即显示");
-          console.log("Current folder:", this.currentFolder);
-
+        showFinalResult(queuedImageId, folder) {
           // 标记已显示final.png，后续占位符数据将被忽略
           this.finalPngDisplayed = true;
+          this.currentFolder = folder;
 
-          // Find the item that was just processed - it might already be 'finished' or still processing
-          // Look for the first item that's not 'queued' (either 'finished' or still processing)
-          const processingItemIndex = this.queuedImages.findIndex(item => 
-            item.status !== 'queued'
-          );
-          
-          console.log("Looking for processing/finished item, found at index:", processingItemIndex);
-          console.log("Current queue statuses:", this.queuedImages.map(item => ({ id: item.id, status: item.status })));
-          
-          if (processingItemIndex !== -1) {
-            const processingItem = this.queuedImages[processingItemIndex];
-            
-            // Check if currentFolder is available
-            if (!this.currentFolder) {
-              console.warn("currentFolder is null, cannot set result URL");
-              return;
-            }
-            
-            // Update the item using Vue reactivity - ensure it has the correct result URL
-            this.queuedImages[processingItemIndex] = {
-              ...processingItem,
-              status: 'finished',
-              result: `${BASE_URI}result/${this.currentFolder}/final.png`
-            };
-            
-            console.log("Updated queued image:", this.queuedImages[processingItemIndex]);
-            
-            // Add to finished images gallery
-            this.addToFinishedImages({
-              name: processingItem.file.name,
-              result: `${BASE_URI}result/${this.currentFolder}/final.png`
-            });
-            
-            // Auto-process next item in queue FIRST
-            setTimeout(() => {
-              console.log("Auto-processing next item in queue");
-              this.processNextInQueue();
-            }, 500); // Wait 500ms before processing next
-            
-            // Clear finished items from queue AFTER processing next
-            setTimeout(() => {
-              this.clearFinishedItems();
-            }, 3000); // Wait 3 seconds before clearing so user can see the finished status
-          } else {
-            console.warn("No processing item found in queue");
+          const index = this.queuedImages.findIndex(item => item.id === queuedImageId);
+          if (index === -1) {
+            console.warn("Finished page is no longer in the queue:", queuedImageId);
+            return;
           }
+
+          const result = `${BASE_URI}result/${folder}/final.png`;
+          const item = this.queuedImages[index];
+          this.queuedImages[index] = { ...item, status: 'finished', result };
+          this.addToFinishedImages({ name: item.file.name, result, group: item.group });
+
+          // processTranslation starts the next page once this request's stream ends.
+          setTimeout(() => {
+            this.clearFinishedItems();
+          }, 3000); // Wait 3 seconds before clearing so user can see the finished status
         },
 
     // Process next item in queue
     processNextInQueue() {
-      console.log("processNextInQueue called");
-      console.log("Current queue:", this.queuedImages.map(item => ({ id: item.id, status: item.status })));
-      
+      if (this.queuePaused || this.isTranslating()) return; // only one page in flight at a time
+
       const nextItemIndex = this.queuedImages.findIndex(item => item.status === 'queued');
       console.log("Next queued item index:", nextItemIndex);
       
@@ -1689,18 +1907,13 @@
                   finishedAt: new Date(),
                   settings: this.getCurrentSettings()
                 };
-                this.finishedImages.unshift(newImage);
+                // Older than anything translated in this browser, so it goes last.
+                this.finishedImages.push(newImage);
               }
             }
           }
           
-          // Save updated gallery
-          try {
-            const limited = this.finishedImages.slice(0, 50);
-            localStorage.setItem('manga-translator-finished-images', JSON.stringify(limited));
-          } catch (error) {
-            console.warn('Failed to save finished images:', error);
-          }
+          this.saveFinishedImages();
         }
       } catch (error) {
         console.warn('Failed to sync gallery with results folder:', error);
@@ -1775,9 +1988,10 @@
 
     nextImage() {
       if (this.selectedImage) {
-        const currentIndex = this.finishedImages.findIndex(img => img.id === this.selectedImage.id);
-        if (currentIndex < this.finishedImages.length - 1) {
-          this.selectedImage = this.finishedImages[currentIndex + 1];
+        const images = this.galleryImages;
+        const currentIndex = images.findIndex(img => img.id === this.selectedImage.id);
+        if (currentIndex < images.length - 1) {
+          this.selectedImage = images[currentIndex + 1];
           // Reset transform when switching images
           this.isImageZoomed = false;
           this.imageTransform = { scale: 1, translateX: 0, translateY: 0 };
@@ -1787,9 +2001,10 @@
 
     previousImage() {
       if (this.selectedImage) {
-        const currentIndex = this.finishedImages.findIndex(img => img.id === this.selectedImage.id);
+        const images = this.galleryImages;
+        const currentIndex = images.findIndex(img => img.id === this.selectedImage.id);
         if (currentIndex > 0) {
-          this.selectedImage = this.finishedImages[currentIndex - 1];
+          this.selectedImage = images[currentIndex - 1];
           // Reset transform when switching images
           this.isImageZoomed = false;
           this.imageTransform = { scale: 1, translateX: 0, translateY: 0 };
@@ -1885,10 +2100,8 @@
       console.log("clearFinishedItems called");
       console.log("Before clearing:", this.queuedImages.map(item => ({ id: item.id, status: item.status })));
       
-      // Only clear items that are actually finished, not just have 'finished' status
-      this.queuedImages = this.queuedImages.filter(item => 
-        item.status !== 'finished' && item.status !== 'error'
-      );
+      // Failed pages stay listed with their error until the user removes them.
+      this.queuedImages = this.queuedImages.filter(item => item.status !== 'finished');
       
       console.log("After clearing:", this.queuedImages.map(item => ({ id: item.id, status: item.status })));
     },
@@ -1898,32 +2111,9 @@
       console.log('Skip current translation called');
       console.log('Current queued images:', this.queuedImages);
       
-      const processingItemIndex = this.queuedImages.findIndex(item => item.status === 'processing');
-      console.log('Processing item index:', processingItemIndex);
-      
-      if (processingItemIndex !== -1) {
-        const processingItem = this.queuedImages[processingItemIndex];
-        console.log('Found processing item:', processingItem);
-        
-        // Abort current translation
-        this.uploadController?.abort();
-        console.log('Aborted upload controller');
-        
-        // Mark current item as skipped/error
-        this.queuedImages[processingItemIndex] = {
-          ...processingItem,
-          status: 'error',
-          error: 'Skipped by user'
-        };
-        
-        console.log('Marked item as skipped');
-        
-        // Clear finished/error items and move to next
-        setTimeout(() => {
-          this.clearFinishedItems();
-          this.processNextInQueue();
-        }, 1000);
-      } else {
+      const inFlight = this.queuedImages.find(item => this.isInFlight(item));
+      if (inFlight) {
+        this.removeFromQueue(inFlight.id); // aborts the request and starts the next page
       }
     },
 
@@ -1966,10 +2156,7 @@
     async deleteImageFromServer(image) {
       try {
         // Extract folder name from the result URL
-        const urlParts = image.result.split('/');
-        const folderName = urlParts[urlParts.length - 2]; // Get the folder name from the URL
-        
-        const response = await fetch(`${BASE_URI}results/${folderName}`, {
+        const response = await fetch(`${BASE_URI}results/${this.resultFolder(image)}`, {
           method: 'DELETE'
         });
 
@@ -1979,7 +2166,7 @@
           
           // Remove from local array and localStorage
           this.finishedImages = this.finishedImages.filter(img => img.id !== image.id);
-          localStorage.setItem('manga-translator-finished-images', JSON.stringify(this.finishedImages));
+          this.saveFinishedImages();
         } else {
           console.error('Failed to delete image from server');
           alert('Failed to delete image. Please try again.');

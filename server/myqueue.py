@@ -113,10 +113,7 @@ async def wait_in_queue(task: QueueElement | BatchQueueElement, notify: NotifyTy
             try:
                 # Process batch translation task
                 if isinstance(task, BatchQueueElement):
-                    if notify:
-                        await instance.sent_batch_stream(task.images, task.config, task.batch_size, notify)
-                    else:
-                        result = await instance.sent_batch(task.images, task.config, task.batch_size)
+                    result = await instance.sent_batch(task.images, task.config, task.batch_size)
                 else:
                     # Process single translation task
                     if notify:

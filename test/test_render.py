@@ -188,6 +188,56 @@ async def test_balloon_fit_keeps_art_and_neighboring_text_clear():
 
 
 @pytest.mark.asyncio
+async def test_balloon_fit_reclaims_space_behind_faint_hatching():
+    page = np.full((200, 220, 3), 255, np.uint8)
+    cv2.rectangle(page, (20, 10), (180, 190), (0, 0, 0), 1)
+    # Light blush hatching: short strokes touching the outline, and long ones that
+    # cross the source column and would join into one long line through it.
+    for x in range(21, 170, 9):
+        for y in range(40, 190, 30):
+            if not 84 <= x <= 116:
+                cv2.line(page, (x, y), (x + 10, y - 14), (200, 200, 200), 1)
+    for y in range(60, 180, 40):
+        cv2.line(page, (60, y), (140, y - 40), (200, 200, 200), 1)
+    block = TextBlock([[[88, 30], [112, 30], [112, 170], [88, 170]]], texts=['text'],
+                      translation="I'm coming again", font_size=24, target_lang='ENG')
+    mask = np.zeros((*page.shape[:2], 1), np.uint8)
+    result = await dispatch_rendering(page.copy(), [block], render_mask=mask, hyphenate=False)
+    changed = (result != page).any(axis=2)
+    assert not changed[mask[:, :, 0] == 0].any()
+    assert not changed[:, :22].any() and not changed[:, 179:].any()  # stays inside the outline
+    assert np.ptp(np.where(changed)[1]) > 80  # wider than the 24 px source column
+
+
+@pytest.mark.asyncio
+async def test_balloon_fit_does_not_spread_over_faint_gray_art():
+    page = np.full((200, 220, 3), 190, np.uint8)
+    page[:, 80:121] = 255  # borderless text on a white strip between light gray tones
+    block = TextBlock([[[88, 30], [112, 30], [112, 170], [88, 170]]], texts=['text'],
+                      translation="I'm coming again", font_size=24, target_lang='ENG')
+    result = await dispatch_rendering(page.copy(), [block], hyphenate=False)
+    changed = (result != page).any(axis=2)
+    assert changed.any()
+    assert not changed[:, :80].any() and not changed[:, 121:].any()
+
+
+@pytest.mark.asyncio
+async def test_balloon_fit_does_not_spread_over_light_screentone():
+    page = np.full((200, 220, 3), 255, np.uint8)
+    # Borderless text on a white strip between light halftone dots.
+    for y in range(2, 200, 6):
+        for x in range(2, 220, 6):
+            if not 76 <= x <= 124:
+                page[y:y + 2, x:x + 2] = 200 if (x + y) % 4 else 215
+    block = TextBlock([[[88, 30], [112, 30], [112, 170], [88, 170]]], texts=['text'],
+                      translation="I'm coming again", font_size=24, target_lang='ENG')
+    result = await dispatch_rendering(page.copy(), [block], hyphenate=False)
+    changed = (result != page).any(axis=2)
+    assert changed.any()
+    assert not changed[:, :76].any() and not changed[:, 126:].any()
+
+
+@pytest.mark.asyncio
 async def test_rotated_clipped_and_empty_regions():
     page = np.full((130, 240, 3), 255, np.uint8)
     mask = np.zeros(page.shape[:2], np.uint8)
@@ -199,8 +249,35 @@ async def test_rotated_clipped_and_empty_regions():
     await dispatch_rendering(page, [rotated, empty], render_mask=mask, font_size_offset=3)
     changed = (page < 255).any(axis=2)
     assert changed.any() and not changed[mask == 0].any()
-    assert not mask[:, 150:].any()
     assert rotated.font_size == 32
+    # A blank translation draws nothing. Checked alone: on this plain white page the
+    # tilted text may widen into the same area, as upright text already does.
+    alone = np.full((130, 240, 3), 255, np.uint8)
+    alone_mask = np.zeros(alone.shape[:2], np.uint8)
+    await dispatch_rendering(alone, [empty], render_mask=alone_mask)
+    assert not alone_mask.any() and (alone == 255).all()
+
+
+@pytest.mark.asyncio
+async def test_tilted_balloon_fit_reclaims_space_in_its_own_frame():
+    page = np.full((220, 240, 3), 255, np.uint8)
+    balloon = cv2.boxPoints(((120, 110), (110, 150), 20)).astype(np.int32)
+    cv2.polylines(page, [balloon], True, (0, 0, 0), 1)
+    column = cv2.boxPoints(((120, 110), (30, 100), 20)).astype(int)
+    block = TextBlock([column], texts=['text'], translation='What?!', angle=20,
+                      font_size=40, target_lang='ENG')
+    mask = np.zeros(page.shape[:2], np.uint8)
+    result = await dispatch_rendering(page.copy(), [block], render_mask=mask)
+    changed = (result != page).any(axis=2)
+    assert changed.any() and not changed[mask == 0].any()
+
+    inside = np.zeros(page.shape[:2], np.uint8)
+    cv2.fillConvexPoly(inside, balloon, 1)
+    inside = cv2.erode(inside, np.ones((5, 5), np.uint8))
+    assert not changed[inside == 0].any()  # stays inside the tilted outline
+    ys, xs = np.nonzero(changed)
+    across = xs * np.cos(np.deg2rad(20)) + ys * np.sin(np.deg2rad(20))
+    assert np.ptp(across) > 45  # wider than the 30 px source column, along the tilt
 
 
 def test_hyphenation_does_not_detach_punctuation(monkeypatch):
@@ -216,6 +293,31 @@ def test_hyphenation_does_not_detach_punctuation(monkeypatch):
     assert lines == ['your-', 'self!']
     assert lengths == [5, 5]
     assert layout.wrap_text('yourself!', 5, len)[0] == ['yourself!']
+
+
+def test_compound_breaks_at_its_own_hyphen_without_a_dictionary(monkeypatch):
+    from manga_translator.rendering import layout
+
+    monkeypatch.setattr(layout, 'select_hyphenator', lambda language: None)
+    assert layout.wrap_text('Eh, ah!? Kemotsume-san!?', 10, len, language='ENG')[0] == \
+        ['Eh, ah!?', 'Kemotsume-', 'san!?']
+    assert layout.wrap_text('art—no one', 4, len, language='ENG')[0] == ['art—', 'no', 'one']
+    # A compound that fits stays whole, and hyphenate=False never splits it.
+    assert layout.wrap_text('U-um...', 7, len, language='ENG')[0] == ['U-um...']
+    assert layout.wrap_text('Kemotsume-san!?', 10, len)[0] == ['Kemotsume-san!?']
+
+
+def test_hyphenation_keeps_opening_quotes_with_the_word(monkeypatch):
+    from manga_translator.rendering import layout
+
+    class Dictionary:
+        def syllables(self, word):
+            assert word == 'Kemotsume'
+            return ['Ke', 'mot', 'sume']
+
+    monkeypatch.setattr(layout, 'select_hyphenator', lambda language: Dictionary())
+    lines, _ = layout.wrap_text('"Kemotsume"-san', 7, len, language='ENG')
+    assert lines == ['"Kemot-', 'sume"-', 'san']
 
 
 def test_fit_avoids_unnecessary_hyphenation(monkeypatch):

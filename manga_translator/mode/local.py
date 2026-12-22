@@ -9,6 +9,7 @@ from PIL import Image
 import psutil
 
 from manga_translator import MangaTranslator, Context, TranslationInterrupt, Config
+from ..config import Translator
 from ..save import save_result
 from ..translators import (
     LanguageUnsupportedException,
@@ -119,6 +120,19 @@ class MangaTranslatorLocal(MangaTranslator):
             config = Config(**config_dict)
         else:
             config = Config()
+        if params.get('translator'):
+            config.translator.translator = Translator(params['translator'])
+            # A chain in the config file would otherwise take precedence over the chosen translator.
+            config.translator.translator_chain = None
+            config.translator.selective_translation = None
+        if params.get('target_lang'):
+            # A chain names its own languages, so target_lang would be silently ignored.
+            if config.translator.translator_chain or config.translator.selective_translation:
+                raise ValueError(
+                    '--target-lang cannot override the translator_chain or selective_translation '
+                    'in the config file. Pass --translator as well, or change the chain.'
+                )
+            config.translator.target_lang = params['target_lang']
         # Handle format
         file_ext = params.get('format')
         if params.get('save_quality', 100) < 100:

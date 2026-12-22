@@ -53,18 +53,29 @@ def _units(paragraph, vertical):
 def _breaks(paragraph, limit, measure, vertical, language):
     for gap, word in _units(paragraph, vertical):
         # Never split ordinary words just to fill out a short line.
-        if language and measure(word) > limit:
-            match = regex.fullmatch(r'(\p{L}{4,100})(\p{P}*)', word)
-            dictionary = select_hyphenator(language) if match else None
-            if dictionary:
-                stem, punctuation = match.groups()
-                syllables = dictionary.syllables(stem)
-                if len(syllables) > 1 and ''.join(syllables) == stem:
-                    for part in syllables[:-1]:
-                        yield gap, part, '-'
-                        gap = ''
-                    word = syllables[-1] + punctuation
-        yield gap, word, ''
+        if not language or measure(word) <= limit:
+            yield gap, word, ''
+            continue
+        # A compound breaks after its own hyphens and dashes first: "Kemotsume-|san!?".
+        for piece in regex.findall(r'.+?[-‐–—](?=\p{L})|.+', word):
+            yield from _syllables(gap, piece, limit, measure, language)
+            gap = ''
+
+
+def _syllables(gap, word, limit, measure, language):
+    if measure(word) > limit:
+        match = regex.fullmatch(r'(\p{P}*)(\p{L}{4,100})(\p{P}*)', word)
+        dictionary = select_hyphenator(language) if match else None
+        if dictionary:
+            opening, stem, punctuation = match.groups()
+            syllables = dictionary.syllables(stem)
+            if len(syllables) > 1 and ''.join(syllables) == stem:
+                syllables[0] = opening + syllables[0]
+                for part in syllables[:-1]:
+                    yield gap, part, '-'
+                    gap = ''
+                word = syllables[-1] + punctuation
+    yield gap, word, ''
 
 
 def _balanced(parts, limit, measure):
